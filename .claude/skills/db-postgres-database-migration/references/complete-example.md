@@ -8,10 +8,10 @@ as Flyway migrations in the Elysium Java base (PostgreSQL 18).
 ```
 Migration: Add order status to orders
 - Table: orders (~5M rows, 2 GB)
-- Change: lookup table order_status; column order_status_id smallint NOT NULL DEFAULT 1,
+- Change: lookup table order_status; column order_status_code varchar(30) NOT NULL DEFAULT 'PENDING',
           FK to order_status (NOT VALID, then VALIDATE), partial index
 - Files:  V00041__create_order_status.sql
-          V00042__add_order_status_id_to_orders.sql
+          V00042__add_order_status_code_to_orders.sql
           V00043__validate_orders_order_status_fk.sql
           V00044__index_orders_active.sql            (CONCURRENTLY index statements only, db-flyway-migrations "Index pattern")
 - Risk: Low (no rewrite: constant default on PG 11+; FK validated without blocking writes)
@@ -31,28 +31,27 @@ database and upgraded from the last release.
 ```sql
 -- V00041__create_order_status.sql — reference data ships with the migration
 CREATE TABLE order_status (
-    id smallint PRIMARY KEY,
-    code text NOT NULL UNIQUE CHECK (length(code) <= 30),
+    code varchar(30) PRIMARY KEY,          -- system enum: code = domain enum name (DB-004)
     name text NOT NULL
 );
-INSERT INTO order_status (id, code, name) VALUES
-    (1, 'PENDING', 'Pending'), (2, 'COMPLETED', 'Completed'), (3, 'CANCELLED', 'Cancelled');
+INSERT INTO order_status (code, name) VALUES
+    ('PENDING', 'Pending'), ('COMPLETED', 'Completed'), ('CANCELLED', 'Cancelled');
 
--- V00042__add_order_status_id_to_orders.sql
+-- V00042__add_order_status_code_to_orders.sql
 SET LOCAL lock_timeout = '5s';           -- never queue behind a long query
 -- Fast: constant default, no rewrite (PG 11+)
-ALTER TABLE orders ADD COLUMN order_status_id smallint NOT NULL DEFAULT 1;
+ALTER TABLE orders ADD COLUMN order_status_code varchar(30) NOT NULL DEFAULT 'PENDING';
 -- FK without scanning the table now; new rows are checked immediately
 ALTER TABLE orders ADD CONSTRAINT orders_order_status_fk
-    FOREIGN KEY (order_status_id) REFERENCES order_status (id) NOT VALID;
+    FOREIGN KEY (order_status_code) REFERENCES order_status (code) NOT VALID;
 
 -- V00043__validate_orders_order_status_fk.sql — separate file, lighter lock
 ALTER TABLE orders VALIDATE CONSTRAINT orders_order_status_fk;
 
 -- V00044__index_orders_active.sql — alone in its file (non-transactional)
 CREATE INDEX CONCURRENTLY orders_active_idx
-    ON orders (order_status_id, created_at DESC)
-    WHERE order_status_id = 1;
+    ON orders (order_status_code, created_at DESC)
+    WHERE order_status_code = 'PENDING';
 ```
 
 `spring.flyway.postgresql.transactional-lock=false` must be set, otherwise the
@@ -64,10 +63,10 @@ CREATE INDEX CONCURRENTLY orders_active_idx
 -- Column exists with correct type
 SELECT column_name, data_type, is_nullable, column_default
 FROM information_schema.columns
-WHERE table_name = 'orders' AND column_name = 'order_status_id';
+WHERE table_name = 'orders' AND column_name = 'order_status_code';
 
 -- All existing rows have the default
-SELECT order_status_id, COUNT(*) FROM orders GROUP BY order_status_id;
+SELECT order_status_code, COUNT(*) FROM orders GROUP BY order_status_code;
 
 -- Constraint validated, index valid
 SELECT conname, convalidated FROM pg_constraint WHERE conname = 'orders_order_status_fk';
@@ -77,7 +76,7 @@ WHERE indrelid = 'orders'::regclass AND NOT indisvalid;
 
 -- Index is used
 EXPLAIN ANALYZE
-SELECT * FROM orders WHERE order_status_id = 1 ORDER BY created_at DESC LIMIT 10;
+SELECT * FROM orders WHERE order_status_code = 'PENDING' ORDER BY created_at DESC LIMIT 10;
 ```
 
 ## Step 5: Release

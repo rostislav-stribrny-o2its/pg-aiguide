@@ -9,7 +9,8 @@ need or an explicit project decision asks for them.
 
 - **Integers**: `INTEGER` for counts and quantities with a known range; `BIGINT` for values that can
   exceed 2^31 — any `BIGINT` value sent to a JavaScript frontend must stay ≤ 2^53−1 (add a CHECK if
-  it is not an identity); `SMALLINT` for lookup-table keys.
+  it is not an identity). Lookup-table keys follow DB-004: a `code varchar(n)` key, or a bounded
+  `BIGINT` identity for an admin-managed code list.
 - **Floats**: `DOUBLE PRECISION` only for genuinely approximate values (scientific measurements,
   statistics) when the project decides so explicitly; never `REAL`.
 - **Strings**: `BYTEA` for binary data. Large values (>2KB) are stored in TOAST with compression;
