@@ -29,6 +29,11 @@ index kinds, partitioning, extensions, JSONB, update/insert-heavy tables) is in
 [reference.md](reference.md) and is **not binding** — use it to choose among options the binding
 rules leave open.
 
+**Step 0 — load the application supplement.** Before applying this skill, list
+`.agents/skills/app-*/SKILL.md` and load every one whose description names this skill. Such a
+supplement (an application skill, name prefix `app-`) carries the application's values and overrides
+this skill on the same point.
+
 ## Binding rules
 
 - **Normalize to at least BCNF, aim for 5NF** in the logical model; denormalize only for measured,
@@ -40,13 +45,19 @@ rules leave open.
 - **Primary key** on every entity table: `BIGINT GENERATED ALWAYS AS IDENTITY (MAXVALUE
   9007199254740991)` — the bound 2^53−1 keeps every ID exact as a JSON number. **Never `UUID` as a
   primary key**; an opaque public identifier, when really needed, is a separate `UNIQUE` column.
-- **Enumerated values are lookup tables** with a foreign key, rows shipped in `V` migrations —
-  not `CREATE TYPE … AS ENUM`, not a free-text column with `CHECK (… IN (…))`. A lookup table has a
-  `code VARCHAR(n)` primary key (the stable value the aggregate stores) and a `name`; the column holding
-  it is `VARCHAR(n) REFERENCES <lookup> (code)` (canonical `counter_status` in
-  `backend/backend-service/src/main/resources/db/migration/V00010__create_counter.sql`; ADR-STACK-00005 point 8).
-  A free-text status column found in existing code gets a CHECK (added `NOT VALID`, validated
-  separately, `db-postgres-database-migration`) or a lookup in a NEW migration, never an edit (exception in DB-004).
+- **Enumerated values and code lists are lookup tables** with a foreign key — never
+  `CREATE TYPE … AS ENUM` and never a column with `CHECK (… IN (…))` (ADR-STACK-00005 point 8, `DB-004`):
+  - **System enums** (values fixed by code and shipped in `V` migrations): `code VARCHAR(n) PRIMARY KEY`
+    (the stable value the aggregate stores) + `name`, referenced by
+    `VARCHAR(n) REFERENCES <lookup> (code)` (canonical `counter_status` in
+    `backend/backend-service/src/main/resources/db/migration/V00010__create_counter.sql`).
+  - **Admin-managed code lists** (maintained by administrators at runtime):
+    `id BIGINT GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991) PRIMARY KEY`,
+    `code VARCHAR(n) NOT NULL UNIQUE`, `name` (plus `version` and audit columns if editable as an
+    aggregate root), referenced by `BIGINT REFERENCES <codelist> (id)`.
+  - An existing free-text status column is migrated to a lookup table with a foreign key
+    (`ADD CONSTRAINT … FOREIGN KEY … NOT VALID`, validated separately, `db-postgres-database-migration`)
+    in a **new** migration — never `CHECK (… IN (…))` and never an edit of an applied migration.
 - **Types:** `TIMESTAMPTZ` for instants (never `timestamp` without zone, `timetz` or a precision
   like `timestamptz(0)`; the one exception is ShedLock's own table, `be-scheduling-shedlock`), `DATE`
   for dates, `NUMERIC(p,s)` for money and every exact quantity (never float, never `money`),
@@ -65,19 +76,37 @@ id          BIGINT GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991) PRIM
 version     BIGINT NOT NULL DEFAULT 0,                 -- aggregate root only: optimistic locking (@Version)
 created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
 updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-created_by  BIGINT,                                        -- person id; NULL = system (job, migration)
-updated_by  BIGINT
+created_by  BIGINT,                                    -- person/account ID; write without a user uses the named technical principal ID (ADR-STACK-00005 pt 15)
+updated_by  BIGINT                                     -- add NOT NULL (and FK if accounts are retained) per docs/design/database/
 ```
 
 - `id` + `version` on every aggregate root; `created_at`, `updated_at`, `created_by`, `updated_by`
   on every table holding user data. Lookup tables and pure junction tables have none of the four.
   `persons` is an *example* name of the application's person table.
-  Deliberate exception: `created_by`/`updated_by` carry no foreign key, so hard deletion of a person stays
-  unblocked (comment of `backend/backend-service/src/main/resources/db/migration/V00013__add_audit_columns.sql`).
-- **Who fills them:** the service, on every write — times from the injected `Clock`, the person from
-  `AppAuthentication.personId()` (`be-oauth2-resource-server`); jobs write `NULL` as the person.
+  Template default: `created_by`/`updated_by` carry no foreign key so hard deletion of a person or
+  account stays unblocked (comment of
+  `backend/backend-service/src/main/resources/db/migration/V00013__add_audit_columns.sql`, same
+  principle as ADR-STACK-00012 point 3 for audit and history). Where an application stores human and
+  technical actors in one user-account table whose rows are retained rather than hard-deleted,
+  `docs/design/database/` may require `NOT NULL` and a foreign key
+  `REFERENCES <accounts> (id) ON DELETE RESTRICT`.
+- **Who fills them:** the service, on every write — times from the injected `Clock`, the actor from
+  `AppAuthentication.personId()` (`be-oauth2-resource-server`) for user writes, or the ID of the
+  named **technical principal** (ADR-STACK-00005 point 15, ADR-STACK-00012 point 1) for writes
+  without a user (scheduled jobs, source takeovers, retention or outbox runs without a user) —
+  **never `NULL` and never an invented person**.
   The database `DEFAULT now()` only covers an insert by plain SQL (migrations, test data). No
   trigger and no Spring Data auditing sets them.
+- **Open application decisions (`docs/design/database/`):** each application decides and records:
+  1. how a technical principal is represented so one `BIGINT` column holds person and principal IDs
+     without ambiguity (for example, one user-account table with a kind, or a disjoint ID range that
+     never meets person IDs);
+  2. what goes into `created_by`/`updated_by` for a job or async task started by a user (actor
+     "uživatel přes úlohu", ADR-STACK-00012 point 1 — e.g. the starting user's ID);
+  3. where a job obtains its technical principal's ID at run time.
+- **Verification:** once the technical principal representation exists, add an integration test
+  proving a scheduled job's write stores the named technical principal's ID in `created_by`/`updated_by`,
+  never `NULL`.
 - Deletion is hard; validity from–to only where the specification asks for it. Change history
   (who, when, what, from which value to which) is a separate decision of the specification.
 - Index `created_by`/`updated_by` only when a query filters on them.
@@ -148,7 +177,7 @@ CREATE TABLE order_status (
     name  VARCHAR(100) NOT NULL
 );
 INSERT INTO order_status (code, name) VALUES
-    ('pending', 'Pending'), ('confirmed', 'Confirmed'), ('cancelled', 'Cancelled');
+    ('PENDING', 'Pending'), ('CONFIRMED', 'Confirmed'), ('CANCELLED', 'Cancelled');
 
 -- V00003__create_customer.sql
 CREATE TABLE customer (
@@ -167,7 +196,7 @@ CREATE UNIQUE INDEX idx_customer_lower_email ON customer (LOWER(email));
 CREATE TABLE customer_order (
     id               BIGINT GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991) PRIMARY KEY,
     customer_id      BIGINT NOT NULL REFERENCES customer (id) ON DELETE RESTRICT,
-    status           VARCHAR(30) NOT NULL DEFAULT 'pending' REFERENCES order_status (code),
+    status           VARCHAR(30) NOT NULL DEFAULT 'PENDING' REFERENCES order_status (code),
     total_amount     NUMERIC(19,2) NOT NULL CHECK (total_amount >= 0),
     version          BIGINT NOT NULL DEFAULT 0,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -195,12 +224,15 @@ CREATE INDEX idx_customer_note_customer_id ON customer_note (customer_id);
 
 ## Gotchas
 
+- Agent applies the skill without loading the `app-` supplement that names it — Step 0 first
 - Agent leaves out `created_by`/`updated_by` or `version` — standard columns above
+- Agent writes `NULL` or an invented person into `created_by`/`updated_by` from a scheduled job — use the named technical principal ID (ADR-STACK-00005 point 15, ADR-STACK-00012 point 1)
 - Agent fills `updated_at`/`updated_by` with a trigger or Spring Data auditing — the service sets them
 - Agent writes a FK without `ON DELETE` — `RESTRICT` unless the child belongs to the parent
 - Agent forgets the index on a FK column — PostgreSQL does not create it
 - Agent uses `UUID` as primary key or `serial` — bounded `BIGINT` identity
-- Agent creates `ENUM` types or `CHECK (status IN (…))` for a NEW enum column — lookup table with FK (an existing free-text column: DB-004 exception)
+- Agent creates `ENUM` types or `CHECK (status IN (…))` for an enum column — always a lookup table with FK (`DB-004`, ADR-STACK-00005 point 8)
+- Agent gives an admin-managed code list only a `code` PK without a bounded `BIGINT` identity PK — system enums use `code` PK, managed code lists use bounded `BIGINT` identity PK + unique `code` (ADR-STACK-00005 point 8)
 - Agent uses `timestamp` without zone, `float` for money or `varchar` in a `text` schema — binding types
 - Agent mixes naming conventions inside one schema — table names are plural (`persons`, `roles`, `counters`; exception: `shedlock`) and FKs are `<referenced table, singular>_id`
 - Agent prefixes a foreign key column or a library table with a module prefix — Naming, module prefixes
@@ -214,4 +246,4 @@ Apache License 2.0 (see the repository `LICENSE` and `NOTICE`: Copyright 2025 Ti
 Changes: bounded `bigint` identities (2^53−1) instead of UUID keys, BCNF/5NF, lookup tables instead of ENUM/CHECK lists,
 no business logic or password hashing in the database, RLS only by explicit decision, outdated partition FK note corrected,
 TimescaleDB references removed, `NUMERIC` for exact quantities; split into binding rules (this file) and a
-non-binding reference (`reference.md`), standard columns, `ON DELETE` and naming rules, one example set.
+non-binding reference (`reference.md`), standard columns, `ON DELETE` and naming rules, one example set, application-supplement loading step (Step 0).

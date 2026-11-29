@@ -389,7 +389,7 @@ RESET statement_timeout;
 
 ### The Retry-With-Timeout Pattern
 
-The simplest form under Flyway: start the migration with `SET LOCAL lock_timeout = '5s';`. If the lock is not available, the migration fails, its transaction rolls back, nothing is recorded, and the deployment is retried later. For DDL that must get through on a busy table, a retry loop inside the migration is possible:
+The simplest form under Flyway: start the migration with `SET LOCAL lock_timeout = '5s';` (per `DB-012`). If the lock is not available, the migration fails, its transaction rolls back, nothing is recorded, and the deployment is retried later. For DDL that must get through on a busy table, a retry loop inside the migration is possible:
 
 ```sql
 DO $$
