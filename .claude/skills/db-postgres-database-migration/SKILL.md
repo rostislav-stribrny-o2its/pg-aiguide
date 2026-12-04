@@ -261,7 +261,7 @@ DROP INDEX CONCURRENTLY idx_orders_user_id;
 
 ## Backfill Strategies
 
-Always backfill in batches — never in a single UPDATE. A Flyway migration file is ONE transaction, so a batched backfill with commits between batches cannot live in it. Small tables (a quick single UPDATE) may be backfilled in the V migration; large backfills run as a restartable, idempotent job of the application (or a controlled script run as a release step), between the migration that adds the column and the later migration that adds the constraint. See [backfill-strategies](references/backfill-strategies.md) for batch-by-PK patterns, resumable progress tracking, and tuning guidance. Exception: a column shrink rewrites the table anyway; its cut stays in the `V` file (`db-flyway-migrations`, "A shrink").
+Always backfill in batches — never in a single UPDATE — except a column shrink, whose cut stays one UPDATE in the `V` file that changes the type, because that change rewrites the table anyway (`db-flyway-migrations`, "A shrink"). A Flyway migration file is ONE transaction, so a batched backfill with commits between batches cannot live in it. Small tables (a quick single UPDATE) may be backfilled in the V migration; large backfills run as a restartable, idempotent job of the application (or a controlled script run as a release step), between the migration that adds the column and the later migration that adds the constraint. See [backfill-strategies](references/backfill-strategies.md) for batch-by-PK patterns, resumable progress tracking, and tuning guidance.
 
 ## Migration Validation
 
