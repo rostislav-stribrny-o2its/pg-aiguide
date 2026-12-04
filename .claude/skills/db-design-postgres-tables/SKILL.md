@@ -117,7 +117,8 @@ updated_by  BIGINT                                     -- add NOT NULL (and FK i
   parent (junction rows, parts of the same aggregate); `SET NULL` only for an optional reference
   whose loss is acceptable. `ON UPDATE` is never needed (identity keys do not change).
 - **Index every FK column** (PostgreSQL does not), plus columns that are actually filtered, joined
-  or sorted on.
+  or sorted on. FK columns that already lead the primary key or a `UNIQUE` constraint are indexed by
+  it: a second index on the same leading columns only costs every write (guard `ForeignKeyIndexIT`).
 - **UNIQUE:** plain `UNIQUE` when every column is `NOT NULL`. When a column of the key is nullable,
   decide: `UNIQUE NULLS NOT DISTINCT` if at most one `NULL` row is allowed, plain `UNIQUE` if many
   are.
@@ -230,6 +231,7 @@ CREATE INDEX idx_customer_note_customer_id ON customer_note (customer_id);
 - Agent fills `updated_at`/`updated_by` with a trigger or Spring Data auditing — the service sets them
 - Agent writes a FK without `ON DELETE` — `RESTRICT` unless the child belongs to the parent
 - Agent forgets the index on a FK column — PostgreSQL does not create it
+- Agent adds an index on columns that already lead the primary key or a `UNIQUE` constraint — that index serves them already
 - Agent uses `UUID` as primary key or `serial` — bounded `BIGINT` identity
 - Agent creates `ENUM` types or `CHECK (status IN (…))` for an enum column — always a lookup table with FK (`DB-004`, ADR-STACK-00005 point 8)
 - Agent gives an admin-managed code list only a `code` PK without a bounded `BIGINT` identity PK — system enums use `code` PK, managed code lists use bounded `BIGINT` identity PK + unique `code` (ADR-STACK-00005 point 8)
