@@ -131,6 +131,8 @@ updated_by  BIGINT                                     -- add NOT NULL (and FK i
 - Table names: plural (`persons`, `roles`, `counters`) across all schemas — one convention
   everywhere. Exceptions: uncountable nouns (example: `inventory`) and
   library-defined names (`shedlock`). Avoid reserved words (`user`, `order`).
+- PostgreSQL cuts a name to 63 bytes. A service that maps a violation by the name of its constraint takes the stored name,
+  and an IT compares the constant with `pg_constraint`.
 - Index names: `idx_<table>_<columns>` (also a `CREATE UNIQUE INDEX`); an inline `PRIMARY KEY` / `UNIQUE` /
   `REFERENCES` / `CHECK` keeps PostgreSQL's generated name, as every migration does. A constraint named
   explicitly (`ADD CONSTRAINT`, `NOT VALID` then `VALIDATE`, `EXCLUDE`) is named the way PostgreSQL names
